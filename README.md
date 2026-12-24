@@ -128,7 +128,7 @@ The integration creates the following entities.
 - Peak Shaving (`switch` entity): limits how much power is imported from the grid, by
   discharging the battery when the house would draw more. It works alongside any System Mode,
   including AI Mode.
-- Peak Shaving Limit (`number` entity, 100–50000 W): the maximum grid import. Turn Peak Shaving
+- Peak Shaving Limit (`number` entity, 0–50000 W): the maximum grid import. Turn Peak Shaving
   on before changing it.
     - Both read and write the PCS's `energyStrategy` settings, which newer PCS firmware has. On
       firmware without them, both entities are unavailable.

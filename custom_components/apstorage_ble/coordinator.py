@@ -38,7 +38,7 @@ FIRMWARE_CHECK_RESULT_DELAY_SECONDS = 60
 MAX_TOLERATED_POLL_FAILURES = 3
 # Peak shaving (energyStrategy): limit range the app accepts, and the defaults it
 # uses when the PCS has none (all day; the old peakPower default).
-PEAK_SHAVING_MIN_W = 100
+PEAK_SHAVING_MIN_W = 0  # the PCS accepts 0 (tested on an ELT-12)
 PEAK_SHAVING_MAX_W = 50000
 PEAK_SHAVING_DEFAULT_W = 5000
 PEAK_SHAVING_ALL_DAY = ["00002400"]
@@ -351,7 +351,9 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
     async def async_set_peak_shaving(self, enabled: bool) -> None:
         """Turn peak shaving (energyStrategy PS) on or off; it works with any mode."""
         if enabled:
-            limit = (self.data.peak_shaving_limit if self.data else None) or PEAK_SHAVING_DEFAULT_W
+            limit = self.data.peak_shaving_limit if self.data else None
+            if limit is None:  # 0 is a valid limit, so test for None
+                limit = PEAK_SHAVING_DEFAULT_W
             settings = self._peak_shaving_settings(limit)
         else:
             settings = {"PS": "0"}  # what the app sends to turn it off
