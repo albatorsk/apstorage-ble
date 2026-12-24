@@ -125,6 +125,14 @@ The integration creates the following entities.
 - Selling First (`switch` entity)
 - Valley Charge (`switch` entity)
 - Peak Power (`number` entity, mode 5 only)
+- Peak Shaving (`switch` entity): limits how much power is imported from the grid, by
+  discharging the battery when the house would draw more. It works alongside any System Mode,
+  including AI Mode.
+- Peak Shaving Limit (`number` entity, 100–50000 W): the maximum grid import. Turn Peak Shaving
+  on before changing it.
+    - Both read and write the PCS's `energyStrategy` settings, which newer PCS firmware has. On
+      firmware without them, both entities are unavailable.
+    - The time windows set in the app (attribute `time_windows`, all day by default) are kept.
 - Clear Buzzer Alarm (`button` entity)
 - Reboot PCS (`button` entity)
 

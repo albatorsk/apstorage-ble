@@ -329,6 +329,7 @@ class PCSReadResult:
     firmware: dict[str, Any] | None = None  # pcsVersion: current/latest firmware
     update_check_sent: bool = False
     sysmode: dict[str, Any] | None = None
+    energy_strategy: dict[str, Any] | None = None
     mtu: int | None = None
 
 
@@ -395,6 +396,7 @@ class PCSClient:
         *,
         device_info: bool = False,
         sysmode: bool = True,
+        energy_strategy: bool = False,
         firmware: bool = False,
         request_update_check: bool = False,
     ) -> PCSReadResult:
@@ -419,6 +421,9 @@ class PCSClient:
                 except PCSError as err:
                     # Live data is what matters; keep it even if this read fails.
                     _LOGGER.debug("getsysmode failed: %s", err)
+            strategy: dict[str, Any] | None = None
+            if energy_strategy:
+                strategy = await self._read_optional(conn, "energyStrategy")
             version: dict[str, Any] | None = None
             if firmware:
                 version = await self._read_optional(conn, "pcsVersion")
@@ -433,6 +438,7 @@ class PCSClient:
                 firmware=version,
                 update_check_sent=check_sent,
                 sysmode=mode_data,
+                energy_strategy=strategy,
                 mtu=conn.mtu,
             )
 
@@ -508,3 +514,19 @@ class PCSClient:
             if not reply_is_success(reply):
                 raise PCSDeviceError("setsysmode", reply.get("code"), str(reply.get("message") or ""))
             return await conn.get("getsysmode")
+
+    async def async_set_energy_strategy(
+        self, ble_device: BLEDevice, settings: dict[str, Any]
+    ) -> dict[str, Any]:
+        """set/energyStrategy with only the changed settings, then read energyStrategy back.
+
+        Like the app, send just the fields being changed, e.g. {"PS": "0"} or
+        {"PS": "1", "PSI": {"P": "500", "PST": ["00002400"]}}.
+        """
+        async with self.connect(ble_device) as conn:
+            reply = await conn.call("set/energyStrategy", settings)
+            if not reply_is_success(reply):
+                raise PCSDeviceError(
+                    "set/energyStrategy", reply.get("code"), str(reply.get("message") or "")
+                )
+            return await conn.get("energyStrategy")

@@ -57,6 +57,12 @@ class PCSData:
     price_area: str | None = None                # e.g. SE4
     sysmode: dict[str, Any] | None = None        # raw getsysmode data
 
+    # --- Energy strategy (energyStrategy; newer firmware, None if not answered) ---
+    peak_shaving: bool | None = None             # PS: limit grid import, works with any mode
+    peak_shaving_limit: int | None = None        # W, PSI.P: maximum grid import
+    peak_shaving_times: list[str] | None = None  # PSI.PST: "HHMMHHMM" windows
+    energy_strategy: dict[str, Any] | None = None  # raw energyStrategy data
+
     # --- Buzzer ---
     buzzer: int | None = None                    # 0 = Silent, 1 = Normal (BUZ)
     buzzer_alarm: bool | None = None             # any of BUZAlarm1..3 set
@@ -246,6 +252,20 @@ class PCSData:
             self.min_soc = min_soc
         area = data.get("area") or data.get("are")
         self.price_area = str(area) if area else None
+
+    def apply_energy_strategy(self, data: dict[str, Any]) -> None:
+        """Update from an energyStrategy `data` dict: peak shaving is PS plus PSI {P, PST}."""
+        self.energy_strategy = dict(data)
+        if data.get("PS") not in (None, ""):
+            self.peak_shaving = str(data["PS"]) == "1"
+        psi = data.get("PSI")
+        if isinstance(psi, dict):
+            limit = _num(psi.get("P"))
+            if limit is not None:
+                self.peak_shaving_limit = int(limit)
+            times = psi.get("PST")
+            if isinstance(times, list) and times:
+                self.peak_shaving_times = [str(t) for t in times]
 
     # The storage configuration is what the EMA app shows as capacity, so it wins.
     # deviceInfo also has `capacity`, but the ELT-12 reports 0 there; it is not used.

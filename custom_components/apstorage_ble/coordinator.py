@@ -1,7 +1,8 @@
 """Polling coordinator for the APstorage BLE integration.
 
-Every poll opens one BLE connection, reads live data (`getDeviceLastDataLocal`)
-and the operating-mode settings (`getsysmode`), and disconnects. `deviceInfo`
+Every poll opens one BLE connection, reads live data (`getDeviceLastDataLocal`),
+the operating-mode settings (`getsysmode`) and, where the firmware answers it,
+`energyStrategy` (peak shaving), and disconnects. `deviceInfo`
 (device ID, firmware, Wi-Fi) is read on the first poll and then every few hours.
 Writes use their own short connection and update the data from the read-back.
 """
@@ -35,6 +36,12 @@ FIRMWARE_CHECK_INTERVAL_SECONDS = 24 * 3600
 FIRMWARE_CHECK_RESULT_DELAY_SECONDS = 60
 # Keep showing the last values through this many failed polls in a row.
 MAX_TOLERATED_POLL_FAILURES = 3
+# Peak shaving (energyStrategy): limit range the app accepts, and the defaults it
+# uses when the PCS has none (all day; the old peakPower default).
+PEAK_SHAVING_MIN_W = 100
+PEAK_SHAVING_MAX_W = 50000
+PEAK_SHAVING_DEFAULT_W = 5000
+PEAK_SHAVING_ALL_DAY = ["00002400"]
 # The PCS restarts after set/pcsReboot and may not answer the request.
 REBOOT_REFRESH_DELAY_SECONDS = 60
 
@@ -79,6 +86,9 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
         self._firmware_check_sent_at: float | None = None
         self._firmware_reread_at: float | None = None  # read pcsVersion again after a check
         self._reboot_refresh: asyncio.TimerHandle | None = None
+        # None until known; older firmware doesn't answer energyStrategy, so it is
+        # only asked again when deviceInfo is refreshed.
+        self._energy_strategy_supported: bool | None = None
 
         self.total_poll_attempts = 0
         self.successful_poll_count = 0
@@ -98,6 +108,7 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
         self._last_selling_first_write: dict[str, Any] | None = None
         self._last_valley_charge_write: dict[str, Any] | None = None
         self._last_peak_power_write: dict[str, Any] | None = None
+        self._last_peak_shaving_write: dict[str, Any] | None = None
 
     # ------------------------------------------------------------ state
 
@@ -155,12 +166,14 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
             self._firmware_check_sent_at is None
             or now - self._firmware_check_sent_at > FIRMWARE_CHECK_INTERVAL_SECONDS
         )
+        want_strategy = self._energy_strategy_supported is not False or want_info
         try:
             async with self._lock:
                 result = await self._client.async_read(
                     self._ble_device(),
                     device_info=want_info,
                     sysmode=True,
+                    energy_strategy=want_strategy,
                     firmware=want_firmware,
                     request_update_check=want_check,
                 )
@@ -178,6 +191,10 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
         data.apply_last_data(result.last_data)
         if result.sysmode is not None:
             data.apply_sysmode(result.sysmode)
+        if want_strategy:
+            self._energy_strategy_supported = result.energy_strategy is not None
+            if result.energy_strategy is not None:
+                data.apply_energy_strategy(result.energy_strategy)
         if result.device_info is not None:
             data.apply_device_info(result.device_info)
             self._device_info_read_at = time.monotonic()
@@ -312,6 +329,45 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
 
         await self._async_update_sysmode(
             "_last_peak_power_write", {"requested_peak_power": int(peak_power)}, mutate
+        )
+
+    async def _async_set_energy_strategy(
+        self, requested: dict[str, Any], settings: dict[str, Any]
+    ) -> None:
+        strategy = await self._async_run(
+            "_last_peak_shaving_write",
+            requested,
+            lambda ble_device: self._client.async_set_energy_strategy(ble_device, settings),
+        )
+        if self.data is not None:
+            self.data.apply_energy_strategy(strategy)
+            self.async_update_listeners()
+
+    def _peak_shaving_settings(self, limit: int) -> dict[str, Any]:
+        """{"PS": "1", "PSI": {...}} with the limit and the current time windows."""
+        times = (self.data.peak_shaving_times if self.data else None) or PEAK_SHAVING_ALL_DAY
+        return {"PS": "1", "PSI": {"P": str(int(limit)), "PST": list(times)}}
+
+    async def async_set_peak_shaving(self, enabled: bool) -> None:
+        """Turn peak shaving (energyStrategy PS) on or off; it works with any mode."""
+        if enabled:
+            limit = (self.data.peak_shaving_limit if self.data else None) or PEAK_SHAVING_DEFAULT_W
+            settings = self._peak_shaving_settings(limit)
+        else:
+            settings = {"PS": "0"}  # what the app sends to turn it off
+        await self._async_set_energy_strategy({"requested_peak_shaving": bool(enabled)}, settings)
+
+    async def async_set_peak_shaving_limit(self, limit: int) -> None:
+        """Set the peak shaving limit, the maximum grid import in W."""
+        if limit < PEAK_SHAVING_MIN_W or limit > PEAK_SHAVING_MAX_W:
+            raise HomeAssistantError(
+                f"Invalid peak shaving limit {limit}; use {PEAK_SHAVING_MIN_W}..{PEAK_SHAVING_MAX_W} W"
+            )
+        if not (self.data and self.data.peak_shaving):
+            # The app only sends the limit together with PS "1".
+            raise HomeAssistantError("Turn Peak Shaving on before changing its limit")
+        await self._async_set_energy_strategy(
+            {"requested_peak_shaving_limit": int(limit)}, self._peak_shaving_settings(limit)
         )
 
     async def async_set_peak_valley_schedule(
@@ -510,3 +566,7 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
     @property
     def last_peak_power_write(self) -> dict[str, Any] | None:
         return self._last_peak_power_write
+
+    @property
+    def last_peak_shaving_write(self) -> dict[str, Any] | None:
+        return self._last_peak_shaving_write

@@ -4,7 +4,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from homeassistant.components.number import NumberEntity, NumberEntityDescription
+from homeassistant.components.number import (
+    NumberDeviceClass,
+    NumberEntity,
+    NumberEntityDescription,
+    NumberMode,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS, UnitOfPower
 from homeassistant.core import HomeAssistant
@@ -14,7 +19,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_BLE_NAME, DOMAIN, MANUFACTURER, get_model
-from .coordinator import APstorageCoordinator
+from .coordinator import PEAK_SHAVING_MAX_W, PEAK_SHAVING_MIN_W, APstorageCoordinator
 from .protocol import mode_name, resolve_mode_code, supports_peak_power
 
 
@@ -33,6 +38,19 @@ PEAK_POWER_NUMBER = APstorageNumberDescription(
     icon="mdi:flash-outline",
 )
 
+PEAK_SHAVING_LIMIT_NUMBER = APstorageNumberDescription(
+    key="peak_shaving_limit",
+    name="Peak Shaving Limit",
+    native_min_value=PEAK_SHAVING_MIN_W,
+    native_max_value=PEAK_SHAVING_MAX_W,
+    native_step=10,
+    native_unit_of_measurement=UnitOfPower.WATT,
+    device_class=NumberDeviceClass.POWER,
+    mode=NumberMode.BOX,
+    icon="mdi:transmission-tower-import",
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -43,6 +61,7 @@ async def async_setup_entry(
     async_add_entities(
         [
             APstoragePeakPowerNumber(coordinator, entry, PEAK_POWER_NUMBER),
+            APstoragePeakShavingLimitNumber(coordinator, entry, PEAK_SHAVING_LIMIT_NUMBER),
         ]
     )
 
@@ -127,3 +146,38 @@ class APstoragePeakPowerNumber(
 
         return attrs or None
 
+
+class APstoragePeakShavingLimitNumber(APstoragePeakPowerNumber):
+    """Peak shaving limit, the maximum grid import in W (energyStrategy PSI.P)."""
+
+    @property
+    def available(self) -> bool:
+        """Only on firmware that reports peak shaving in energyStrategy."""
+        data = self.coordinator.data
+        return (
+            self.coordinator.runtime_available
+            and data is not None
+            and data.peak_shaving_limit is not None
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        data = self.coordinator.data
+        if data is None or data.peak_shaving_limit is None:
+            return None
+        return float(data.peak_shaving_limit)
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self.coordinator.async_set_peak_shaving_limit(int(round(value)))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        write = self.coordinator.last_peak_shaving_write
+        if write is None:
+            return None
+        return {
+            "last_write_ok": write.get("ok"),
+            "last_write_code": write.get("code"),
+            "last_write_message": write.get("message"),
+            "last_write_at": write.get("at"),
+        }

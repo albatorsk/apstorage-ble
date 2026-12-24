@@ -58,6 +58,12 @@ class FakePCS:
                         "schedule": [{"peakTime": [], "valleyTime": ["024500121500"], "W": [5]}],
                         "sellingFirst": "0", "peakPower": "1500", "essStatus": "0",
                         "maxDischargePower": "0", "maxChargePower": "0", "area": "SE4", "income": "0"}
+        # Real ELT-12 energyStrategy reply (2026-12-24): AI Mode with peak shaving at 500 W.
+        self.energy_strategy = {
+            "mode": "1", "AMI": {"status": "0"},
+            "TMI": [{"E": "1", "W": [5], "TM": [{"T": "23022340", "F": "1", "FI": {"P": "5000", "GC": 1}}]}],
+            "ZE": "0", "PS": "1", "PSI": {"P": "500", "PST": ["00002400"]},
+            "ECO": "0", "DLS": "10", "BUS": "10", "CLS": "100", "BM": "10", "SM": "10"}
         self.requests = []
         self.notify = None
         self.rx_seq = 0
@@ -110,6 +116,12 @@ class FakePCS:
         elif ident == "setsysmode":
             p = {k: v for k, v in req["params"].items() if k not in ("T", "V", "userId", "EID")}
             self.sysmode.update(p)
+            data = {}
+        elif ident == "energyStrategy" and req["method"] == "get":
+            data = self.energy_strategy
+        elif ident == "energyStrategy":
+            p = {k: v for k, v in req["params"].items() if k not in ("T", "V", "userId", "EID")}
+            self.energy_strategy.update(p)
             data = {}
         elif ident in ("buzzerMode", "ClearBuzzer", "setClearBuzzer", "pcsReboot"):
             data = {}
@@ -344,3 +356,40 @@ def test_firmware_optional(monkeypatch):
     result, _ = run(pcs, lambda: client.async_read(FakeDevice(), firmware=True, request_update_check=True))
     assert result.firmware is None and not result.update_check_sent
     assert result.last_data["SSOC"] == "98"
+
+
+def test_energy_strategy_read():
+    pcs = FakePCS()
+    client = pc.PCSClient("PCS_" + DEVICE_ID)
+    result, clients = run(pcs, lambda: client.async_read(FakeDevice(), energy_strategy=True))
+    assert len(clients) == 1
+    assert [r["identifier"] for r in pcs.requests][-1] == "energyStrategy"
+    data = models.PCSData()
+    data.apply_sysmode(pcs.sysmode)
+    data.apply_energy_strategy(result.energy_strategy)
+    # Peak shaving is on alongside AI Mode (getsysmode mode 6).
+    assert data.system_mode == "6"
+    assert data.peak_shaving is True and data.peak_shaving_limit == 500
+    assert data.peak_shaving_times == ["00002400"]
+
+
+def test_energy_strategy_optional(monkeypatch):
+    monkeypatch.setattr(pc, "OPTIONAL_REQUEST_TIMEOUT_SECONDS", 0.2)
+    pcs = FakePCS(silent={"energyStrategy"})
+    client = pc.PCSClient("PCS_" + DEVICE_ID)
+    result, _ = run(pcs, lambda: client.async_read(FakeDevice(), energy_strategy=True))
+    assert result.energy_strategy is None and result.sysmode["mode"] == "6"
+    data = models.PCSData()
+    assert data.peak_shaving is None and data.peak_shaving_limit is None
+
+
+def test_energy_strategy_set_sends_only_changes():
+    pcs = FakePCS()
+    client = pc.PCSClient("PCS_" + DEVICE_ID)
+    result, clients = run(pcs, lambda: client.async_set_energy_strategy(FakeDevice(), {"PS": "0"}))
+    assert len(clients) == 1
+    sent = pcs.requests[0]
+    assert (sent["identifier"], sent["method"]) == ("energyStrategy", "set")
+    assert {k: v for k, v in sent["params"].items() if k not in ("T", "V", "userId", "EID")} == {"PS": "0"}
+    assert pcs.requests[1]["method"] == "get"  # read back
+    assert result["PS"] == "0" and result["mode"] == "1"

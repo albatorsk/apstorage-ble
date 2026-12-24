@@ -35,6 +35,13 @@ VALLEY_CHARGE_SWITCH = APstorageSwitchDescription(
     icon="mdi:battery-charging-medium",
 )
 
+PEAK_SHAVING_SWITCH = APstorageSwitchDescription(
+    key="peak_shaving",
+    name="Peak Shaving",
+    icon="mdi:transmission-tower-import",
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -46,6 +53,7 @@ async def async_setup_entry(
         [
             APstorageSellingFirstSwitch(coordinator, entry, SELLING_FIRST_SWITCH),
             APstorageValleyChargeSwitch(coordinator, entry, VALLEY_CHARGE_SWITCH),
+            APstoragePeakShavingSwitch(coordinator, entry, PEAK_SHAVING_SWITCH),
         ]
     )
 
@@ -193,3 +201,43 @@ class APstorageValleyChargeSwitch(APstorageBaseSwitch):
 
         return attrs or None
 
+
+class APstoragePeakShavingSwitch(APstorageBaseSwitch):
+    """Peak shaving on/off (energyStrategy PS); works alongside any system mode."""
+
+    @property
+    def available(self) -> bool:
+        """Only on firmware that reports peak shaving in energyStrategy."""
+        data = self.coordinator.data
+        return super().available and data is not None and data.peak_shaving is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        data = self.coordinator.data
+        return data.peak_shaving if data is not None else None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_peak_shaving(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_peak_shaving(False)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Expose the limit, time windows and the last write."""
+        attrs: dict[str, Any] = {}
+        data = self.coordinator.data
+        if data is not None:
+            if data.peak_shaving_limit is not None:
+                attrs["limit_w"] = data.peak_shaving_limit
+            if data.peak_shaving_times:
+                attrs["time_windows"] = [
+                    f"{t[0:2]}:{t[2:4]}-{t[4:6]}:{t[6:8]}" for t in data.peak_shaving_times if len(t) == 8
+                ]
+        write = self.coordinator.last_peak_shaving_write
+        if write is not None:
+            attrs["last_write_ok"] = write.get("ok")
+            attrs["last_write_code"] = write.get("code")
+            attrs["last_write_message"] = write.get("message")
+            attrs["last_write_at"] = write.get("at")
+        return attrs or None
