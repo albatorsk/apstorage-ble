@@ -58,12 +58,13 @@ async def async_setup_entry(
 ) -> None:
     """Set up APstorage number entities."""
     coordinator: APstorageCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(
-        [
-            APstoragePeakPowerNumber(coordinator, entry, PEAK_POWER_NUMBER),
-            APstoragePeakShavingLimitNumber(coordinator, entry, PEAK_SHAVING_LIMIT_NUMBER),
-        ]
-    )
+    entities: list[NumberEntity] = [
+        APstoragePeakShavingLimitNumber(coordinator, entry, PEAK_SHAVING_LIMIT_NUMBER),
+    ]
+    if not coordinator.energy_strategy_supported:
+        # Older firmware: peak shaving is mode 5, and its limit is getsysmode peakPower.
+        entities.insert(0, APstoragePeakPowerNumber(coordinator, entry, PEAK_POWER_NUMBER))
+    async_add_entities(entities)
 
 
 class APstoragePeakPowerNumber(

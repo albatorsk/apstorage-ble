@@ -529,6 +529,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entity_registry = er.async_get(hass)
     removed_unique_ids = {f"{address}-{key}" for key in _REMOVED_ENTITY_KEYS}
+    if coordinator.energy_strategy_supported:
+        # Newer firmware does peak shaving through energyStrategy, never mode 5,
+        # so the old Peak Power number is not created there (see number.py).
+        removed_unique_ids.add(f"{address}-peak_power")
     for reg_entry in er.async_entries_for_config_entry(entity_registry, entry.entry_id):
         if reg_entry.unique_id in removed_unique_ids:
             entity_registry.async_remove(reg_entry.entity_id)

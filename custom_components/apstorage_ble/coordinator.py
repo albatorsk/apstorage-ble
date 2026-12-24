@@ -118,6 +118,11 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
         return self.last_update_success and self.data is not None
 
     @property
+    def energy_strategy_supported(self) -> bool | None:
+        """Whether the PCS answers energyStrategy (newer firmware); None until known."""
+        return self._energy_strategy_supported
+
+    @property
     def connection_quality(self) -> float | None:
         """Share of successful polls, in percent."""
         if not self.total_poll_attempts:

@@ -124,7 +124,8 @@ The integration creates the following entities.
     - Normal
 - Selling First (`switch` entity)
 - Valley Charge (`switch` entity)
-- Peak Power (`number` entity, mode 5 only)
+- Peak Power (`number` entity): the limit for the old Peak Shaving mode (mode 5). Only on older PCS
+  firmware without Peak Shaving below, and only usable while the PCS is in that mode.
 - Peak Shaving (`switch` entity): limits how much power is imported from the grid, by
   discharging the battery when the house would draw more. It works alongside any System Mode,
   including AI Mode.
