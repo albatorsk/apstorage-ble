@@ -34,7 +34,7 @@ Most core integration features are working in day-to-day use on ELT-12.
 | Clear buzzer alarm (button/service) | ✅ **Working** |
 | PCS reboot (button/service) | ✅ **Working** |
 | Peak Valley schedule service (mode 0) | ✅ **Working** |
-| sellingFirst/valleycharge/peakPower services | ✅ **Working** |
+| sellingFirst/valleycharge/peakPower services | ✅ **Working** (older firmware) |
 | Service call for mode changes | ✅ **Working** |
 
 ---
@@ -101,16 +101,22 @@ The integration creates the following entities.
 
 #### Schedule (calendar)
 - Schedule (`calendar` entity): the charge (valley) and discharge (peak) windows the PCS follows, as calendar events.
-    - Shows daily `peakTime`/`valleyTime` windows and weekly plans (`schedule`) in Peak Valley and
-      Time-Based Control, where the stored schedule is what the PCS follows.
+    - Shows the schedule in Time-Based Control (and Peak Valley on older firmware), where the stored
+      schedule is what the PCS follows.
     - Empty in AI Mode: the AI controls charging and discharging from the APsystems cloud in real time,
       and the plan stored on the PCS doesn't match what it does (see APEMS for the AI's plan). The
-      `note` attribute says so. The stored plan is still visible in the System Mode Payload sensor.
+      `note` attribute says so.
     - Empty in modes that don't use a schedule (Self-Consumption, Manual Control, Backup Power, Peak Shaving).
     - Covers the coming week (and the past day); the state is `on` during a window.
     - Attribute `windows` lists them, e.g. `Charge 02:45-12:15`.
 
 #### Controls
+
+Newer PCS firmware (seen on an ELT-12 with module firmware 1.1.9.4) keeps the mode, backup SOC and
+schedule in `energyStrategy`. It still accepts the older `setsysmode` command, but ignores it. The
+integration checks which one the PCS uses and picks the right command itself. Items marked *older
+firmware* below have no effect on newer firmware, so they are unavailable or refused there.
+
 - System Mode (`select` entity)
     - Self-Consumption
     - Time-Based Control
@@ -118,12 +124,13 @@ The integration creates the following entities.
     - AI Mode
     - Peak Valley, Manual Control and Peak Shaving are not offered; if the PCS is put in one of them
       from the EMA app, the System Mode sensor shows its name and the select shows unknown.
-- Backup SOC (`select` entity)
+    - Time-Based Control uses the schedule stored on the PCS. Coming from AI Mode that can be the AI's
+      own plan, so set yours with `apstorage_ble.set_advanced_schedule`, which also switches the mode.
+- Backup SOC (`select` entity): in Self-Consumption and Time-Based Control, and on newer firmware also in AI Mode
 - Buzzer Mode (`select` entity)
     - Silent
     - Normal
-- Selling First (`switch` entity)
-- Valley Charge (`switch` entity)
+- Selling First and Valley Charge (`switch` entities): *older firmware*, in Peak Valley mode
 - Peak Power (`number` entity): the limit for the old Peak Shaving mode (mode 5). Only on older PCS
   firmware without Peak Shaving below, and only usable while the PCS is in that mode.
 - Peak Shaving (`switch` entity): limits how much power is imported from the grid, by
@@ -145,13 +152,15 @@ Service:
 - `apstorage_ble.get_system_mode_payload`
     - reads current `getsysmode` payload from battery over BLE
     - fires event `apstorage_ble_system_mode_payload` with fields:
-      `address`, `storage_id`, `code`, `message`, `payload`
+      `address`, `storage_id`, `code`, `message`, `payload`, and `energy_strategy` (the last
+      `energyStrategy` reply, which newer firmware follows instead of `payload`)
     - `entry_id`: optional (target config entry)
     - `address`: optional (target device MAC)
 - `apstorage_ble.set_peak_valley_schedule`
     - `peak_time`: optional (`HH:MM-HH:MM` or `HHMMSSHHMMSS`, max 5)
     - `valley_time`: optional (`HH:MM-HH:MM` or `HHMMSSHHMMSS`, max 5)
     - at least one of `peak_time` / `valley_time` is required
+    - newer firmware has no Peak Valley mode; there it sets a daily Time-Based Control schedule
     - `entry_id`: optional (target config entry)
     - `address`: optional (target device MAC)
 - `apstorage_ble.set_advanced_schedule`
@@ -164,6 +173,11 @@ Service:
     - `peak_time`: optional daily peak/discharge ranges (`HH:MM-HH:MM` or `HHMMSSHHMMSS`, max 5)
     - `valley_time`: optional daily valley/charge ranges (`HH:MM-HH:MM` or `HHMMSSHHMMSS`, max 5)
     - use either `schedule` or `peak_time`/`valley_time`
+    - newer firmware only, for all windows in the call:
+        - `charge_power`, `discharge_power`: W, 5000 if left out
+        - `charge_from_grid`: allow charging from the grid, on if left out
+        - `discharge_to_grid`: allow exporting to the grid, off if left out
+    - on newer firmware a window past midnight is stored as two windows, split at 24:00
     - example:
       ```yaml
       action: apstorage_ble.set_advanced_schedule
@@ -187,15 +201,15 @@ Service:
 - `apstorage_ble.reboot_pcs`
     - `entry_id`: optional (target config entry)
     - `address`: optional (target device MAC)
-- `apstorage_ble.set_selling_first`
+- `apstorage_ble.set_selling_first` (*older firmware*)
     - `enabled`: required (`true/false`)
     - `entry_id`: optional (target config entry)
     - `address`: optional (target device MAC)
-- `apstorage_ble.set_valley_charge`
+- `apstorage_ble.set_valley_charge` (*older firmware*)
     - `enabled`: required (`true/false`)
     - `entry_id`: optional (target config entry)
     - `address`: optional (target device MAC)
-- `apstorage_ble.set_peak_power`
+- `apstorage_ble.set_peak_power` (*older firmware*)
     - `peak_power`: required (`100..50000`, mode 5 only)
     - `entry_id`: optional (target config entry)
     - `address`: optional (target device MAC)
@@ -340,7 +354,7 @@ custom_components/apstorage_ble/
 ├── pcs_client.py      # BLE client: BluFi framing, AES, request/reply
 ├── models.py          # PCSData and reply parsing
 ├── protocol.py        # Operating-mode helpers
-├── schedule.py        # Charge/discharge windows from getsysmode
+├── schedule.py        # Charge/discharge windows (energyStrategy or getsysmode)
 ├── calendar.py        # Schedule calendar entity
 ├── update.py          # Firmware update entity
 ├── sensor.py / select.py / switch.py / number.py / button.py

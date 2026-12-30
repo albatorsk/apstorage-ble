@@ -1,8 +1,8 @@
 """Polling coordinator for the APstorage BLE integration.
 
 Every poll opens one BLE connection, reads live data (`getDeviceLastDataLocal`),
-the operating-mode settings (`getsysmode`) and, where the firmware answers it,
-`energyStrategy` (peak shaving), and disconnects. `deviceInfo`
+the operating-mode settings (`energyStrategy` on newer firmware, `getsysmode` on
+older; both are asked) and disconnects. `deviceInfo`
 (device ID, firmware, Wi-Fi) is read on the first poll and then every few hours.
 Writes use their own short connection and update the data from the read-back.
 """
@@ -21,9 +21,10 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import DOMAIN
-from .models import PCSData
+from .models import MODE_TO_STRATEGY, STRATEGY_TO_MODE, PCSData
 from .pcs_client import PCSClient, PCSDeviceError, PCSError
-from .protocol import normalize_mode_code
+from .protocol import normalize_mode_code, supports_backup_soc
+from .schedule import build_strategy_plans
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,6 +43,11 @@ PEAK_SHAVING_MIN_W = 0  # the PCS accepts 0 (tested on an ELT-12)
 PEAK_SHAVING_MAX_W = 50000
 PEAK_SHAVING_DEFAULT_W = 5000
 PEAK_SHAVING_ALL_DAY = ["00002400"]
+# Treat energyStrategy as unsupported after this many reads in a row without an answer.
+ENERGY_STRATEGY_MAX_MISSES = 3
+# Power for schedule windows on newer firmware, where each window has its own. The app has
+# no default; 5000 W is what an ELT-12 had in its own plan.
+SCHEDULE_DEFAULT_POWER_W = 5000
 # The PCS restarts after set/pcsReboot and may not answer the request.
 REBOOT_REFRESH_DELAY_SECONDS = 60
 
@@ -52,6 +58,17 @@ _SYSMODE_DEFAULTS = {
     "peakPower": "5000",
     "sellingFirst": "0",
 }
+
+
+ALL_WEEKDAYS = [1, 2, 3, 4, 5, 6, 7]
+
+
+def _int(value: Any) -> int | None:
+    """An integer setting; the PCS sends numbers as strings."""
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
 
 
 def _now_iso() -> str:
@@ -86,9 +103,11 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
         self._firmware_check_sent_at: float | None = None
         self._firmware_reread_at: float | None = None  # read pcsVersion again after a check
         self._reboot_refresh: asyncio.TimerHandle | None = None
-        # None until known; older firmware doesn't answer energyStrategy, so it is
-        # only asked again when deviceInfo is refreshed.
+        # True for good once the PCS has answered energyStrategy. None until known, False
+        # after several misses: older firmware doesn't answer it, so it is then only asked
+        # again when deviceInfo is refreshed.
         self._energy_strategy_supported: bool | None = None
+        self._energy_strategy_misses = 0
 
         self.total_poll_attempts = 0
         self.successful_poll_count = 0
@@ -197,7 +216,7 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
         if result.sysmode is not None:
             data.apply_sysmode(result.sysmode)
         if want_strategy:
-            self._energy_strategy_supported = result.energy_strategy is not None
+            self._note_energy_strategy(result.energy_strategy)
             if result.energy_strategy is not None:
                 data.apply_energy_strategy(result.energy_strategy)
         if result.device_info is not None:
@@ -250,6 +269,54 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
             setattr(self, record_attr, record)
             self.async_update_listeners()
 
+    def _note_energy_strategy(self, strategy: dict[str, Any] | None) -> None:
+        """Track whether the PCS answers energyStrategy; one missed reply proves nothing."""
+        if strategy is not None:
+            self._energy_strategy_supported = True
+            self._energy_strategy_misses = 0
+        elif self._energy_strategy_supported is not True:
+            self._energy_strategy_misses += 1
+            if self._energy_strategy_misses >= ENERGY_STRATEGY_MAX_MISSES:
+                self._energy_strategy_supported = False
+
+    async def _async_uses_energy_strategy(self) -> bool:
+        """Whether modes are set through energyStrategy; asks the PCS if not known yet.
+
+        Newer firmware accepts setsysmode with code 200 but ignores it, so guessing wrong
+        would look like a change that worked.
+        """
+        if self._energy_strategy_supported is None:
+            try:
+                async with self._lock:
+                    strategy = await self._client.async_probe_energy_strategy(self._ble_device())
+            except PCSError as err:
+                raise HomeAssistantError(f"APstorage PCS did not respond: {err}") from err
+            self._note_energy_strategy(strategy)
+        return self._energy_strategy_supported is True
+
+    async def _async_require_sysmode(self, setting: str) -> None:
+        """Refuse a setting that newer firmware no longer takes from getsysmode."""
+        if await self._async_uses_energy_strategy():
+            raise HomeAssistantError(
+                f"{setting} is only used by older PCS firmware; this PCS ignores it"
+            )
+
+    async def _async_update_strategy(
+        self,
+        record_attr: str,
+        requested: dict[str, Any],
+        build: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> None:
+        """Change energyStrategy settings and apply the read-back to the data."""
+        strategy = await self._async_run(
+            record_attr,
+            requested,
+            lambda ble_device: self._client.async_update_energy_strategy(ble_device, build),
+        )
+        if self.data is not None:
+            self.data.apply_energy_strategy(strategy)
+            self.async_update_listeners()
+
     async def _async_update_sysmode(
         self,
         record_attr: str,
@@ -271,6 +338,31 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
         if mode < 0 or mode > 6:
             raise HomeAssistantError(f"Invalid system mode {mode}; use 0..6")
 
+        if await self._async_uses_energy_strategy():
+            strategy_mode = MODE_TO_STRATEGY.get(str(mode))
+            if strategy_mode is None:
+                raise HomeAssistantError(f"System mode {mode} doesn't exist on this PCS firmware")
+
+            def build(current: dict[str, Any]) -> dict[str, Any]:
+                settings: dict[str, Any] = {"mode": strategy_mode}
+                if strategy_mode == "1":
+                    settings["AMI"] = current.get("AMI") or {"status": "0"}
+                elif strategy_mode == "3":
+                    # The app always sends the plans along with this mode.
+                    if not current.get("TMI"):
+                        raise PCSDeviceError(
+                            "set/energyStrategy",
+                            "no_schedule",
+                            "the PCS has no schedule; set one with apstorage_ble.set_advanced_schedule",
+                        )
+                    settings["TMI"] = current["TMI"]
+                return settings
+
+            await self._async_update_strategy(
+                "_last_system_mode_write", {"requested_mode": str(mode)}, build
+            )
+            return
+
         def mutate(payload: dict[str, Any]) -> None:
             payload["mode"] = str(mode)
             for key, value in _SYSMODE_DEFAULTS.items():
@@ -281,9 +373,34 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
         )
 
     async def async_set_backup_soc(self, backup_soc: int) -> None:
-        """Set the backup SoC (10..90 %); the PCS allows it in mode 1 and 3."""
+        """Set the backup SoC (10..90 %), in the modes where supports_backup_soc allows it."""
         if backup_soc < 10 or backup_soc > 90:
             raise HomeAssistantError(f"Invalid backup SOC {backup_soc}; use 10..90")
+
+        if await self._async_uses_energy_strategy():
+
+            def build(current: dict[str, Any]) -> dict[str, Any]:
+                mode = STRATEGY_TO_MODE.get(str(current.get("mode")))
+                if not supports_backup_soc(mode, energy_strategy=True):
+                    raise PCSDeviceError(
+                        "set/energyStrategy", "not_applicable", "backup SOC can't be changed in this mode"
+                    )
+                minimum = _int(current.get("BM"))
+                if minimum is not None and backup_soc < minimum:
+                    raise PCSDeviceError(
+                        "set/energyStrategy", "out_of_range", f"the PCS allows {minimum} % or more"
+                    )
+                settings = {"BUS": str(int(backup_soc))}
+                # The discharge stop SoC may not be above the backup SoC.
+                stop = _int(current.get("DLS"))
+                if stop is not None and stop > backup_soc:
+                    settings["DLS"] = settings["BUS"]
+                return settings
+
+            await self._async_update_strategy(
+                "_last_backup_soc_write", {"requested_backup_soc": int(backup_soc)}, build
+            )
+            return
 
         def mutate(payload: dict[str, Any]) -> None:
             if normalize_mode_code(payload.get("mode")) not in {"1", "3"}:
@@ -300,6 +417,7 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
 
     async def async_set_selling_first(self, enabled: bool) -> None:
         """Turn selling-first on or off."""
+        await self._async_require_sysmode("Selling First")
 
         def mutate(payload: dict[str, Any]) -> None:
             payload["sellingFirst"] = "1" if enabled else "0"
@@ -310,6 +428,7 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
 
     async def async_set_valley_charge(self, enabled: bool) -> None:
         """Turn grid charging during valley hours on or off."""
+        await self._async_require_sysmode("Valley Charge")
 
         def mutate(payload: dict[str, Any]) -> None:
             payload["valleycharge"] = "1" if enabled else "0"
@@ -322,6 +441,7 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
         """Set the peak-shaving limit (100..50000 W); only in mode 5."""
         if peak_power < 100 or peak_power > 50000:
             raise HomeAssistantError(f"Invalid peak power {peak_power}; use 100..50000 W")
+        await self._async_require_sysmode("Peak Power")
 
         def mutate(payload: dict[str, Any]) -> None:
             if normalize_mode_code(payload.get("mode")) != "5":
@@ -380,7 +500,17 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
     async def async_set_peak_valley_schedule(
         self, *, peak_time: list[str], valley_time: list[str]
     ) -> None:
-        """Switch to mode 0 with the given peak (discharge) and valley (charge) windows."""
+        """Switch to mode 0 with the given peak (discharge) and valley (charge) windows.
+
+        Newer firmware has no mode 0; the app uses Time-Based Control instead.
+        """
+        if await self._async_uses_energy_strategy():
+            await self._async_set_strategy_schedule(
+                "_last_peak_valley_schedule_write",
+                {"requested_peak_time": list(peak_time), "requested_valley_time": list(valley_time)},
+                [{"W": ALL_WEEKDAYS, "peakTime": peak_time, "valleyTime": valley_time}],
+            )
+            return
 
         def mutate(payload: dict[str, Any]) -> None:
             payload["mode"] = "0"
@@ -396,15 +526,61 @@ class APstorageCoordinator(DataUpdateCoordinator[PCSData]):
             mutate,
         )
 
+    async def _async_set_strategy_schedule(
+        self,
+        record_attr: str,
+        requested: dict[str, Any],
+        plans: list[dict[str, Any]],
+        *,
+        charge_power: int | None = None,
+        discharge_power: int | None = None,
+        charge_from_grid: bool | None = None,
+        discharge_to_grid: bool | None = None,
+    ) -> None:
+        """Switch to Time-Based Control with the given weekly plans through energyStrategy."""
+        tmi = build_strategy_plans(
+            plans,
+            charge_power=SCHEDULE_DEFAULT_POWER_W if charge_power is None else charge_power,
+            discharge_power=SCHEDULE_DEFAULT_POWER_W if discharge_power is None else discharge_power,
+            charge_from_grid=charge_from_grid is not False,
+            discharge_to_grid=bool(discharge_to_grid),
+        )
+        await self._async_update_strategy(record_attr, requested, lambda _: {"mode": "3", "TMI": tmi})
+
     async def async_set_advanced_schedule(
         self,
         *,
         peak_time: list[str],
         valley_time: list[str],
         schedule: list[Any] | None = None,
+        **window_settings: Any,
     ) -> None:
-        """Switch to mode 3 with daily peak/valley windows or weekly plans."""
+        """Switch to mode 3 with daily peak/valley windows or weekly plans.
+
+        `window_settings` (charge_power, discharge_power, charge_from_grid,
+        discharge_to_grid) apply to every window and need energyStrategy.
+        """
         schedule_items = list(schedule or [])
+        window_settings = {key: value for key, value in window_settings.items() if value is not None}
+
+        if await self._async_uses_energy_strategy():
+            await self._async_set_strategy_schedule(
+                "_last_advanced_schedule_write",
+                {
+                    "requested_peak_time": list(peak_time),
+                    "requested_valley_time": list(valley_time),
+                    "requested_schedule": schedule_items,
+                    **{f"requested_{key}": value for key, value in window_settings.items()},
+                },
+                schedule_items
+                or [{"W": ALL_WEEKDAYS, "peakTime": peak_time, "valleyTime": valley_time}],
+                **window_settings,
+            )
+            return
+        if window_settings:
+            raise HomeAssistantError(
+                f"{', '.join(sorted(window_settings))} needs newer PCS firmware than this PCS has"
+            )
 
         def mutate(payload: dict[str, Any]) -> None:
             payload["mode"] = "3"

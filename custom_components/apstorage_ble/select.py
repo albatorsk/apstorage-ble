@@ -149,6 +149,10 @@ class APstorageSystemModeSelect(
             raw_mode = data.system_mode if data.system_mode is not None else data.system_state
             if raw_mode is not None:
                 attrs["mode_code"] = str(raw_mode)
+            if data.live_mode is not None:
+                attrs["live_mode_raw"] = data.live_mode
+            if data.energy_strategy is not None:
+                attrs["energy_strategy_mode_raw"] = data.energy_strategy.get("mode")
 
         write = self.coordinator.last_system_mode_write
         if write is not None:
@@ -200,7 +204,11 @@ class APstorageBackupSocSelect(
         """Only available when connected and mode supports backup SOC."""
         if not self.coordinator.runtime_available:
             return False
-        return supports_backup_soc(self._current_mode_code())
+        data = self.coordinator.data
+        return supports_backup_soc(
+            self._current_mode_code(),
+            energy_strategy=data is not None and data.energy_strategy is not None,
+        )
 
     @property
     def current_option(self) -> str | None:

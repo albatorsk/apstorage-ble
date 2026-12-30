@@ -74,6 +74,9 @@ def test_support_predicates_use_shared_mode_resolution() -> None:
     assert supports_backup_soc("Self-Consumption")
     assert supports_backup_soc("advanced")
     assert not supports_backup_soc("5")
+    assert not supports_backup_soc("6")
+    assert supports_backup_soc("6", energy_strategy=True)
+    assert not supports_backup_soc("4", energy_strategy=True)
 
     assert supports_peak_valley_switches("Peak Valley")
     assert not supports_peak_valley_switches("1")

@@ -135,3 +135,50 @@ def test_ai_mode_stored_plan_is_not_shown() -> None:
     assert SCHEDULE.active_windows(sysmode) == []
     # The same plan in Time-Based Control is the user's schedule and is shown.
     assert len(_week(SCHEDULE.active_windows({**sysmode, "mode": "3"}))) == 7
+
+
+POWER = {"charge_power": 7000, "discharge_power": 500, "charge_from_grid": True, "discharge_to_grid": False}
+
+
+def test_build_strategy_plans() -> None:
+    plans = [{"W": [1, 2], "valleyTime": ["010000050000"], "peakTime": ["170000210000"]}]
+    assert SCHEDULE.build_strategy_plans(plans, **POWER) == [
+        {"E": "1", "W": [1, 2], "TM": [{"T": "01000500", "F": "1", "FI": {"P": "7000", "GC": 1}}]},
+        {"E": "1", "W": [1, 2], "TM": [{"T": "17002100", "F": "2", "FI": {"P": "0500", "GD": 0}}]},
+    ]
+
+
+def test_strategy_window_past_midnight_is_split() -> None:
+    def times(value, days):
+        tmi = SCHEDULE.build_strategy_plans([{"W": days, "valleyTime": [value], "peakTime": []}], **POWER)
+        return [(plan["W"], plan["TM"][0]["T"]) for plan in tmi]
+
+    # Sunday evening runs into Monday morning.
+    assert times("220000060000", [5, 7]) == [([5, 7], "22002400"), ([1, 6], "00000600")]
+    assert times("220000000000", [7]) == [([7], "22002400")]  # ends at midnight: one window
+    assert times("000000234500", [1]) == [([1], "00002345")]
+
+
+def test_strategy_windows_round_trip() -> None:
+    plans = [{"W": [5], "valleyTime": ["220000060000"], "peakTime": ["170000200000"]}]
+    tmi = SCHEDULE.build_strategy_plans(plans, **POWER)
+    windows = SCHEDULE.active_strategy_windows({"mode": "3", "TMI": tmi})
+    events = [(e.kind, e.start, e.end) for e in _week(windows)]
+    assert events == [
+        (DISCHARGE, datetime(2026, 10, 16, 17, tzinfo=UTC), datetime(2026, 10, 16, 20, tzinfo=UTC)),
+        (CHARGE, datetime(2026, 10, 16, 22, tzinfo=UTC), datetime(2026, 10, 17, 0, tzinfo=UTC)),
+        (CHARGE, datetime(2026, 10, 17, 0, tzinfo=UTC), datetime(2026, 10, 17, 6, tzinfo=UTC)),
+    ]
+
+
+def test_strategy_windows_skips_what_does_not_run() -> None:
+    tm = {"T": "23022340", "F": "1", "FI": {"P": "5000", "GC": 1}}
+    plan = {"E": "1", "W": [5], "TM": [tm]}
+    assert len(SCHEDULE.active_strategy_windows({"mode": "3", "TMI": [plan]})) == 1
+    for mode in ("1", "2", "4"):
+        assert SCHEDULE.active_strategy_windows({"mode": mode, "TMI": [plan]}) == []
+    for bad in ({**plan, "E": "0"}, {**plan, "W": []}, {**plan, "TM": [{**tm, "F": "3"}]},
+                {**plan, "TM": [{**tm, "T": "2302"}]}, {**plan, "TM": None}, "x"):
+        assert SCHEDULE.active_strategy_windows({"mode": "3", "TMI": [bad]}) == []
+    assert SCHEDULE.active_strategy_windows({"mode": "3"}) == []
+    assert SCHEDULE.active_strategy_windows(None) == []

@@ -202,3 +202,28 @@ class TestSystemModeSource:
         data = PCSData()
         data.apply_last_data({"MODE": "3"})
         assert data.system_mode == "3"
+
+    def test_ambiguous_live_mode_is_not_used(self) -> None:
+        # "1" is Self-Consumption in getsysmode but AI in energyStrategy; "2" differs too.
+        for mode in ("1", "2"):
+            data = PCSData()
+            data.apply_last_data({"MODE": mode})
+            assert data.system_mode is None and data.live_mode == mode
+
+    def test_energy_strategy_wins_over_sysmode(self) -> None:
+        # GitHub issue 2: setsysmode stored mode 3, but the PCS kept running strategy mode 2.
+        data = PCSData()
+        data.apply_sysmode({"mode": "3", "backupSOC": "20"})
+        assert data.system_mode == "3"
+        data.apply_energy_strategy({"mode": "2", "BUS": "35"})
+        assert data.system_mode == "1" and data.backup_soc == 35
+        data.apply_sysmode({"mode": "3", "backupSOC": "20", "area": "NL"})
+        data.apply_last_data({"MODE": "2"})
+        assert data.system_mode == "1" and data.backup_soc == 35
+        assert data.price_area == "NL"
+
+    def test_strategy_mode_numbers(self) -> None:
+        data = PCSData()
+        for strategy, mode in (("1", "6"), ("2", "1"), ("3", "3"), ("4", "4"), ("9", None)):
+            data.apply_energy_strategy({"mode": strategy})
+            assert data.system_mode == mode

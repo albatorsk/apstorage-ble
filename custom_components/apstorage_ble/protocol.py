@@ -117,9 +117,10 @@ def supports_peak_power(system_mode: Any) -> bool:
     return normalize_mode_code(system_mode) == "5"
 
 
-def supports_backup_soc(system_mode: Any) -> bool:
-    """Whether backup SoC controls should be available."""
-    return normalize_mode_code(system_mode) in {"1", "3"}
+def supports_backup_soc(system_mode: Any, energy_strategy: bool = False) -> bool:
+    """Whether backup SoC can be changed; with energyStrategy also in AI Mode, as in the app."""
+    modes = {"1", "3", "6"} if energy_strategy else {"1", "3"}
+    return normalize_mode_code(system_mode) in modes
 
 
 def supports_peak_valley_switches(system_mode: Any) -> bool:

@@ -37,7 +37,8 @@ get_system_mode_payload:
   name: Get System Mode Payload
   description: >-
     Read current getsysmode payload over BLE (including mode/schedule fields)
-    and fire the event `apstorage_ble_system_mode_payload` with the result.
+    and fire the event `apstorage_ble_system_mode_payload` with the result. The event
+    also has the last energyStrategy reply, which newer PCS firmware follows instead.
   fields:
     entry_id:
       name: Config Entry ID
@@ -129,6 +130,42 @@ set_advanced_schedule:
               selector:
                 text:
                   multiple: true
+    charge_power:
+      name: Charge Power
+      description: Power for the charge windows. 5000 W if left out. Newer PCS firmware only.
+      required: false
+      example: 7000
+      selector:
+        number:
+          min: 1
+          max: 50000
+          unit_of_measurement: W
+          mode: box
+    discharge_power:
+      name: Discharge Power
+      description: Power for the discharge windows. 5000 W if left out. Newer PCS firmware only.
+      required: false
+      example: 5000
+      selector:
+        number:
+          min: 1
+          max: 50000
+          unit_of_measurement: W
+          mode: box
+    charge_from_grid:
+      name: Charge From Grid
+      description: Allow charging from the grid in the charge windows. On if left out. Newer PCS firmware only.
+      required: false
+      example: true
+      selector:
+        boolean:
+    discharge_to_grid:
+      name: Discharge To Grid
+      description: Allow exporting to the grid in the discharge windows. Off if left out. Newer PCS firmware only.
+      required: false
+      example: false
+      selector:
+        boolean:
     peak_time:
       name: Peak Time Ranges
       description: >-
@@ -166,7 +203,9 @@ set_advanced_schedule:
 
 set_peak_valley_schedule:
   name: Set Peak Valley Schedule
-  description: Set Peak Valley mode (mode 0) peak/valley time ranges over BLE.
+  description: >-
+    Set Peak Valley mode (mode 0) peak/valley time ranges over BLE. Newer PCS firmware has
+    no such mode; there the ranges are set as a daily Time-Based Control schedule.
   fields:
     peak_time:
       name: Peak Time Ranges
@@ -266,7 +305,7 @@ reboot_pcs:
 
 set_selling_first:
   name: Set Selling First
-  description: Set the EMA app sellingFirst flag over BLE via setsysmode.
+  description: Set the EMA app sellingFirst flag over BLE via setsysmode. Older PCS firmware only.
   fields:
     enabled:
       name: Enabled
@@ -290,7 +329,7 @@ set_selling_first:
 
 set_valley_charge:
   name: Set Valley Charge
-  description: Set the EMA app valleycharge flag over BLE via setsysmode.
+  description: Set the EMA app valleycharge flag over BLE via setsysmode. Older PCS firmware only.
   fields:
     enabled:
       name: Enabled

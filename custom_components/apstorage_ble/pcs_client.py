@@ -515,6 +515,29 @@ class PCSClient:
                 raise PCSDeviceError("setsysmode", reply.get("code"), str(reply.get("message") or ""))
             return await conn.get("getsysmode")
 
+    async def async_probe_energy_strategy(self, ble_device: BLEDevice) -> dict[str, Any] | None:
+        """energyStrategy, or None if the PCS doesn't answer it (older firmware)."""
+        async with self.connect(ble_device) as conn:
+            return await self._read_optional(conn, "energyStrategy")
+
+    async def async_update_energy_strategy(
+        self,
+        ble_device: BLEDevice,
+        build: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Read energyStrategy, send what `build(current)` returns, and read it back.
+
+        `build` returns only the settings to change and may raise to refuse the change.
+        """
+        async with self.connect(ble_device) as conn:
+            settings = build(await conn.get("energyStrategy"))
+            reply = await conn.call("set/energyStrategy", settings)
+            if not reply_is_success(reply):
+                raise PCSDeviceError(
+                    "set/energyStrategy", reply.get("code"), str(reply.get("message") or "")
+                )
+            return await conn.get("energyStrategy")
+
     async def async_set_energy_strategy(
         self, ble_device: BLEDevice, settings: dict[str, Any]
     ) -> dict[str, Any]:

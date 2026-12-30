@@ -91,6 +91,10 @@ ATTR_PEAK_POWER = "peak_power"
 ATTR_PEAK_TIME = "peak_time"
 ATTR_VALLEY_TIME = "valley_time"
 ATTR_SCHEDULE = "schedule"
+ATTR_CHARGE_POWER = "charge_power"
+ATTR_DISCHARGE_POWER = "discharge_power"
+ATTR_CHARGE_FROM_GRID = "charge_from_grid"
+ATTR_DISCHARGE_TO_GRID = "discharge_to_grid"
 ATTR_ENTRY_ID = "entry_id"
 ATTR_ADDRESS = "address"
 SYSTEM_MODE_PAYLOAD_EVENT = f"{DOMAIN}_system_mode_payload"
@@ -137,6 +141,10 @@ SERVICE_PROBE_VERSION_ONCE_SCHEMA = vol.Schema(
 SERVICE_SET_ADVANCED_SCHEDULE_SCHEMA = vol.Schema(
     {
         vol.Optional(ATTR_SCHEDULE): vol.Any(cv.string, [dict], dict),
+        vol.Optional(ATTR_CHARGE_POWER): vol.All(vol.Coerce(int), vol.Range(min=1, max=50000)),
+        vol.Optional(ATTR_DISCHARGE_POWER): vol.All(vol.Coerce(int), vol.Range(min=1, max=50000)),
+        vol.Optional(ATTR_CHARGE_FROM_GRID): cv.boolean,
+        vol.Optional(ATTR_DISCHARGE_TO_GRID): cv.boolean,
         vol.Optional(ATTR_PEAK_TIME): vol.Any(cv.string, [cv.string]),
         vol.Optional(ATTR_VALLEY_TIME): vol.Any(cv.string, [cv.string]),
         vol.Optional(ATTR_ENTRY_ID): cv.string,
@@ -586,6 +594,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 peak_time=peak_time,
                 valley_time=valley_time,
                 schedule=schedule,
+                charge_power=call.data.get(ATTR_CHARGE_POWER),
+                discharge_power=call.data.get(ATTR_DISCHARGE_POWER),
+                charge_from_grid=call.data.get(ATTR_CHARGE_FROM_GRID),
+                discharge_to_grid=call.data.get(ATTR_DISCHARGE_TO_GRID),
             )
 
         hass.services.async_register(
@@ -612,6 +624,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     "code": result.get("code"),
                     "message": result.get("message"),
                     "payload": result.get("payload"),
+                    # What newer firmware follows instead of `payload`, as last polled.
+                    "energy_strategy": target.data.energy_strategy if target.data else None,
                 }
                 hass.bus.async_fire(SYSTEM_MODE_PAYLOAD_EVENT, payload)
             except Exception as err:  # noqa: BLE001

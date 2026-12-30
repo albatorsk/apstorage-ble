@@ -102,7 +102,10 @@ class FakePCS:
         if ident == "deviceInfo":
             data = DEVICE_INFO
         elif ident == "getDeviceLastDataLocal":
-            data = LAST_DATA
+            # Newer firmware runs, and reports, the energyStrategy mode; setsysmode is
+            # accepted and stored there but has no effect.
+            data = LAST_DATA if "energyStrategy" in self.silent else {
+                **LAST_DATA, "MODE": self.energy_strategy["mode"]}
             base["deviceTime"] = "20261015002546"
         elif ident == "getStorageConfigurationInfo" and self.config_info:
             data = self.config_info
@@ -381,6 +384,34 @@ def test_energy_strategy_optional(monkeypatch):
     assert result.energy_strategy is None and result.sysmode["mode"] == "6"
     data = models.PCSData()
     assert data.peak_shaving is None and data.peak_shaving_limit is None
+
+
+def test_energy_strategy_update_builds_from_current():
+    pcs = FakePCS()
+    client = pc.PCSClient("PCS_" + DEVICE_ID)
+    result, clients = run(pcs, lambda: client.async_update_energy_strategy(
+        FakeDevice(), lambda current: {"mode": "3", "TMI": current["TMI"]}))
+    assert len(clients) == 1
+    assert [(r["identifier"], r["method"]) for r in pcs.requests] == [
+        ("energyStrategy", "get"), ("energyStrategy", "set"), ("energyStrategy", "get")]
+    assert result["mode"] == "3" and result["PS"] == "1"
+
+    def refuse(current):
+        raise pc.PCSDeviceError("set/energyStrategy", "no", "refused")
+
+    pcs.requests.clear()
+    with pytest.raises(pc.PCSDeviceError):
+        run(pcs, lambda: client.async_update_energy_strategy(FakeDevice(), refuse))
+    assert [r["method"] for r in pcs.requests] == ["get"]  # nothing sent
+
+
+def test_probe_energy_strategy(monkeypatch):
+    monkeypatch.setattr(pc, "OPTIONAL_REQUEST_TIMEOUT_SECONDS", 0.2)
+    client = pc.PCSClient("PCS_" + DEVICE_ID)
+    result, _ = run(FakePCS(), lambda: client.async_probe_energy_strategy(FakeDevice()))
+    assert result["mode"] == "1"
+    result, _ = run(FakePCS(silent={"energyStrategy"}), lambda: client.async_probe_energy_strategy(FakeDevice()))
+    assert result is None
 
 
 def test_energy_strategy_set_sends_only_changes():

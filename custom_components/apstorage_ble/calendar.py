@@ -17,7 +17,16 @@ from homeassistant.util import dt as dt_util
 from .const import CONF_BLE_NAME, DOMAIN, MANUFACTURER, get_model
 from .coordinator import APstorageCoordinator
 from .protocol import mode_name
-from .schedule import AI_MODE, CHARGE, Event, active_windows, expand, format_window
+from .schedule import (
+    AI_MODE,
+    CHARGE,
+    Event,
+    Window,
+    active_strategy_windows,
+    active_windows,
+    expand,
+    format_window,
+)
 
 # The schedule is what the PCS holds now; showing it far into the past or
 # future would suggest a history or a plan that may not exist.
@@ -36,7 +45,7 @@ async def async_setup_entry(
 
 
 class APstorageScheduleCalendar(CoordinatorEntity[APstorageCoordinator], CalendarEntity):
-    """Charge (valley) and discharge (peak) windows from getsysmode."""
+    """Charge (valley) and discharge (peak) windows from energyStrategy or getsysmode."""
 
     _attr_has_entity_name = True
     _attr_name = "Schedule"
@@ -58,17 +67,25 @@ class APstorageScheduleCalendar(CoordinatorEntity[APstorageCoordinator], Calenda
     def available(self) -> bool:
         return self.coordinator.runtime_available
 
-    def _sysmode(self) -> dict[str, Any] | None:
+    def _mode_code(self) -> str | None:
         data = self.coordinator.data
-        return data.sysmode if data is not None else None
+        return data.system_mode if data is not None else None
+
+    def _windows(self) -> list[Window]:
+        """What the PCS follows: energyStrategy where it has it, else getsysmode."""
+        data = self.coordinator.data
+        if data is None:
+            return []
+        if data.energy_strategy is not None:
+            return active_strategy_windows(data.energy_strategy)
+        return active_windows(data.sysmode)
 
     def _events(self, start: datetime, end: datetime) -> list[CalendarEvent]:
         now = dt_util.now()
         start = max(start, now - timedelta(days=PAST_DAYS))
         end = min(end, now + timedelta(days=FUTURE_DAYS))
-        sysmode = self._sysmode()
-        mode = mode_name((sysmode or {}).get("mode"))
-        windows = active_windows(sysmode)
+        mode = mode_name(self._mode_code())
+        windows = self._windows()
         return [
             self._to_calendar_event(event, mode)
             for event in expand(windows, start, end, dt_util.get_default_time_zone())
@@ -100,14 +117,14 @@ class APstorageScheduleCalendar(CoordinatorEntity[APstorageCoordinator], Calenda
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
-        sysmode = self._sysmode()
-        if sysmode is None:
+        mode_code = self._mode_code()
+        if mode_code is None:
             return None
-        windows = active_windows(sysmode)
+        windows = self._windows()
         attrs: dict[str, Any] = {
-            "mode": mode_name(sysmode.get("mode")),
+            "mode": mode_name(mode_code),
             "windows": [format_window(window) for window in windows],
         }
-        if str(sysmode.get("mode", "")).strip() == AI_MODE:
+        if mode_code == AI_MODE:
             attrs["note"] = "In AI Mode the AI controls charging and discharging from the APsystems cloud; see APEMS for its plan."
         return attrs

@@ -1,7 +1,7 @@
 {
   "domain": "apstorage_ble",
   "name": "APstorage BLE",
-  "version": "2.4.2",
+  "version": "2.5.0-beta1",
   "bluetooth": [
     {
       "local_name": "PCS_B050*",

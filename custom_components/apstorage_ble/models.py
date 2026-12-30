@@ -8,6 +8,12 @@ from typing import Any
 # Off-grid readings in a row needed before Grid Status shows Off-grid.
 OFF_GRID_CONFIRM_POLLS = 2
 
+# Newer firmware runs the mode in energyStrategy, which numbers the modes differently;
+# getsysmode is still answered there but no longer controls the PCS. The integration
+# uses the getsysmode codes everywhere and translates here (as the EMA app does).
+STRATEGY_TO_MODE = {"1": "6", "2": "1", "3": "3", "4": "4"}
+MODE_TO_STRATEGY = {mode: strategy for strategy, mode in STRATEGY_TO_MODE.items()}
+
 
 @dataclass
 class PCSData:
@@ -45,9 +51,9 @@ class PCSData:
     total_consumed: float | None = None          # kWh (T3)
     co2_reduction: float | None = None           # kg (CO2)
 
-    # --- Operating mode (getsysmode; MODE from live data as fallback) ---
-    system_mode: str | None = None               # mode code "0".."6" (getsysmode)
-    live_mode: str | None = None                 # MODE from live data (what runs right now)
+    # --- Operating mode (energyStrategy, or getsysmode on older firmware) ---
+    system_mode: str | None = None               # mode code "0".."6", getsysmode numbering
+    live_mode: str | None = None                 # raw MODE from live data; energyStrategy numbering on newer firmware
     system_state: str | None = None              # legacy mode label; unused by this firmware
     storage_status: str | None = None            # raw status/STA from live data
     backup_soc: float | None = None              # %
@@ -182,10 +188,10 @@ class PCSData:
 
         mode = pick("MODE", "MOD")
         self.live_mode = None if mode is None else str(mode)
-        # The configured mode comes from getsysmode. The live MODE differs from it (in AI
-        # Mode it reports e.g. "1" while the AI runs self-consumption), so it only stands
-        # in until getsysmode has been read once; a failed getsysmode read keeps the mode.
-        if self.sysmode is None and self.live_mode is not None:
+        # The configured mode comes from energyStrategy or getsysmode; a failed read keeps
+        # the mode. The live MODE only stands in before the first read, and not for "1" and
+        # "2", which mean different modes on older and newer firmware.
+        if self.sysmode is None and self.energy_strategy is None and self.live_mode not in (None, "1", "2"):
             self.system_mode = self.live_mode
         status = pick("status", "STA")
         self.storage_status = None if status is None else str(status)
@@ -238,9 +244,10 @@ class PCSData:
     def apply_sysmode(self, data: dict[str, Any]) -> None:
         """Update from a getsysmode `data` dict (§8.2)."""
         self.sysmode = dict(data)
-        if data.get("mode") not in (None, ""):
-            self.system_mode = str(data["mode"])
-        self.backup_soc = _num(data.get("backupSOC"))
+        if self.energy_strategy is None:  # otherwise these are stale, see STRATEGY_TO_MODE
+            if data.get("mode") not in (None, ""):
+                self.system_mode = str(data["mode"])
+            self.backup_soc = _num(data.get("backupSOC"))
         if data.get("sellingFirst") not in (None, ""):
             self.selling_first = str(data["sellingFirst"]) == "1"
         if data.get("valleycharge") not in (None, ""):
@@ -254,8 +261,13 @@ class PCSData:
         self.price_area = str(area) if area else None
 
     def apply_energy_strategy(self, data: dict[str, Any]) -> None:
-        """Update from an energyStrategy `data` dict: peak shaving is PS plus PSI {P, PST}."""
+        """Update from an energyStrategy `data` dict (§8.2a): mode, backup SoC, peak shaving."""
         self.energy_strategy = dict(data)
+        if data.get("mode") not in (None, ""):
+            self.system_mode = STRATEGY_TO_MODE.get(str(data["mode"]))
+        backup_soc = _num(data.get("BUS"))
+        if backup_soc is not None:
+            self.backup_soc = backup_soc
         if data.get("PS") not in (None, ""):
             self.peak_shaving = str(data["PS"]) == "1"
         psi = data.get("PSI")

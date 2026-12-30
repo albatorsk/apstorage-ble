@@ -1,6 +1,11 @@
-"""Charge/discharge schedule from getsysmode (no Home Assistant imports).
+"""Charge/discharge schedule from energyStrategy or getsysmode (no Home Assistant imports).
 
-getsysmode (§8.2 of the spec) holds the schedule in one of two forms:
+Newer firmware follows the `TMI` plans in energyStrategy (§8.2a):
+  [{"E": "1", "W": [1..7], "TM": [{"T": "HHMMHHMM", "F": "1", "FI": {"P": "5000", "GC": 1}}]}]
+E = enabled, F = 1 charge / 2 discharge / 3 self-consumption, P = power in W, GC = charge
+from the grid, GD = discharge to the grid. A window ends after it starts, at 24:00 at most.
+
+On older firmware getsysmode (§8.2 of the spec) holds the schedule in one of two forms:
   * `peakTime` / `valleyTime`: lists of "HHmmssHHmmss" windows, every day;
   * `schedule`: weekly plans [{"W": [1..7], "peakTime": [...], "valleyTime": [...]}],
     1 = Monday ... 7 = Sunday. When present, the flat lists are empty.
@@ -112,6 +117,67 @@ def active_windows(sysmode: dict[str, Any] | None) -> list[Window]:
     if not sysmode or str(sysmode.get("mode", "")).strip() not in SCHEDULED_MODES:
         return []
     return schedule_windows(sysmode)
+
+
+def strategy_windows(strategy: dict[str, Any] | None) -> list[Window]:
+    """Enabled charge and discharge windows in an energyStrategy payload, whatever the mode."""
+    windows: list[Window] = []
+    plans = (strategy or {}).get("TMI")
+    for plan in plans if isinstance(plans, list) else []:
+        if not isinstance(plan, dict) or str(plan.get("E")) != "1":
+            continue
+        days = _weekdays(plan.get("W"))
+        if not days:
+            continue
+        for item in plan.get("TM") or []:
+            if not isinstance(item, dict):
+                continue
+            kind = {"1": CHARGE, "2": DISCHARGE}.get(str(item.get("F")))
+            text = str(item.get("T", ""))
+            if kind and len(text) == 8:
+                windows += _windows(kind, [f"{text[:4]}00{text[4:]}00"], days)
+    return windows
+
+
+def active_strategy_windows(strategy: dict[str, Any] | None) -> list[Window]:
+    """Windows the PCS follows now: only in Time-Based Control (energyStrategy mode 3)."""
+    if not strategy or str(strategy.get("mode", "")).strip() != "3":
+        return []
+    return strategy_windows(strategy)
+
+
+def build_strategy_plans(
+    plans: list[dict[str, Any]],
+    *,
+    charge_power: int,
+    discharge_power: int,
+    charge_from_grid: bool,
+    discharge_to_grid: bool,
+) -> list[dict[str, Any]]:
+    """getsysmode-style plans [{W, peakTime, valleyTime}] as energyStrategy TMI.
+
+    Like the app, one entry per window. The app only allows windows that end after they
+    start, so a window past midnight is split: until 24:00, and from 00:00 the next day.
+    """
+    tmi: list[dict[str, Any]] = []
+
+    def add(days: list[int], start: str, end: str, flag: str, settings: dict[str, Any]) -> None:
+        if start != end:
+            tmi.append({"E": "1", "W": days, "TM": [{"T": start + end, "F": flag, "FI": dict(settings)}]})
+
+    charge = {"P": f"{charge_power:04d}", "GC": int(charge_from_grid)}
+    discharge = {"P": f"{discharge_power:04d}", "GD": int(discharge_to_grid)}
+    for plan in plans:
+        days = sorted(int(day) for day in plan["W"])
+        for key, flag, settings in (("valleyTime", "1", charge), ("peakTime", "2", discharge)):
+            for value in plan.get(key) or []:
+                start, end = value[0:4], value[6:10]
+                if end > start:
+                    add(days, start, end, flag, settings)
+                else:
+                    add(days, start, "2400", flag, settings)
+                    add(sorted(day % 7 + 1 for day in days), "0000", end, flag, settings)
+    return tmi
 
 
 def expand(
