@@ -2,6 +2,9 @@
 
 A Home Assistant custom integration for the **APsystems APstorage ELT-12 PCS** communicating over **Bluetooth Low Energy (BLE)**.
 
+> **Disclaimer:** This is an unofficial integration. It is not made by APsystems and is in no way
+> supported by them. All APsystems logos and trademarks are owned by APsystems.
+
 > **AI authorship notice:** This integration was written by AI (GitHub Copilot).
 
 Compatibility note:
